@@ -11,7 +11,10 @@ const get=(t,q)=>db(t,'GET',q);const add=(t,b)=>db(t,'POST',{},b);const patch=(t
 const one=async(t,q)=>(await get(t,q))[0];
 const passwordHash=p=>{const salt=crypto.randomBytes(16).toString('hex');return salt+':'+crypto.scryptSync(p,salt,64).toString('hex');};
 function verify(p,h){if(typeof p!=='string'||p.length>128||!h)return false;const [salt,key]=h.split(':');return crypto.timingSafeEqual(Buffer.from(key,'hex'),crypto.scryptSync(p,salt,64));}
-const publicUser=u=>({id:u.id,login:u.login,name:u.name,role:u.role});
+const publicUser=u=>({id:u.id,login:u.login,name:u.name,role:u.role,mustChange:!!u.must_change});
+const studentLogin=v=>{const x=clean(v,100).toLowerCase();if(!/^[a-z0-9@._+-]{3,100}$/.test(x))fail('登入代碼至少 3 個英數字元');return x;};
+const classCode=v=>{const x=clean(v,20).toUpperCase();if(!/^[A-Z0-9]{4,20}$/.test(x))fail('班級代碼需為 4–20 位英數字');return x;};
+const studentPin=v=>{if(typeof v!=='string'||!/^\d{6}$/.test(v))fail('請輸入六位數密碼');return v;};
 const safeAssignment=a=>({...a,questions:a.questions.map(({text,options})=>({text,options}))});
 const details=(a,s)=>({...safeAssignment(a),submission:s||null,...(s?{questions:a.questions}: {})});
 const ids=a=>'in.('+a.join(',')+')';
@@ -24,15 +27,19 @@ if(['login','register'].includes(a)){const login=clean(b.login,100).toLowerCase(
 if(!raw)fail('請先登入',401);const s=await one('edu_sessions',{token:eq(hash(raw)),expires:'gt.'+new Date().toISOString()});if(!s)fail('請重新登入',401);u=await one('edu_users',{id:eq(s.user_id)});if(!u)fail('請重新登入',401);
 if(a==='logout'){await del('edu_sessions',{token:eq(hash(raw))});res.setHeader('Set-Cookie','edu_session=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');return res.json({ok:true});}
 if(a==='me')return res.json(publicUser(u));
+if(a==='changePassword'&&u.role==='student'){if(!verify(b.oldPassword,u.password_hash))fail('原密碼錯誤',401);const password=studentPin(b.password);if(password===b.oldPassword)fail('新密碼不可與原密碼相同');const changed=await patch('edu_users',{id:eq(u.id),password_hash:eq(u.password_hash)},{password_hash:passwordHash(password),must_change:false});if(!changed.length)fail('密碼已變更，請重新登入',409);await del('edu_sessions',{user_id:eq(u.id)});return res.json(await session(req,res,{...u,must_change:false}));}
+if(u.role==='student'&&u.must_change)fail('請先修改初始密碼',403);
 let out;
 if(u.role==='teacher'){
  if(a==='dashboard'){const classes=await get('edu_classes',{teacher_id:eq(u.id)});out={classes};}
- else if(a==='createClass')out=(await add('edu_classes',{teacher_id:u.id,name:clean(b.name,60),code:code('C')}))[0];
- else if(a==='classDetail'){const c=await teacherClass(u,b.classId);const m=await get('edu_members',{class_id:eq(c.id),order:'seat.asc'});const users=m.length?await get('edu_users',{id:ids(m.map(x=>x.student_id)),select:'id,name,login'}):[];const aa=await get('edu_assignments',{class_id:eq(c.id),order:'created_at.desc'});const ss=aa.length?await get('edu_submissions',{assignment_id:ids(aa.map(x=>x.id))}):[];out={class:c,members:m.map(x=>({...x,user:users.find(y=>y.id===x.student_id)})),assignments:aa,submissions:ss};}
- else if(a==='addStudent'){const c=await teacherClass(u,b.classId);const login=code('S').toLowerCase(),password=pin();const id=await rpc('edu_add_student',{p_teacher:u.id,p_class:c.id,p_login:login,p_name:clean(b.name,60),p_hash:passwordHash(password),p_seat:clean(b.seat,20)});out={id,login,password};}
+ else if(a==='createClass')out=(await add('edu_classes',{teacher_id:u.id,name:clean(b.name,60),code:b.code?classCode(b.code):code('C')}))[0];
+ else if(a==='editClassCode'){await teacherClass(u,b.classId);out=await patch('edu_classes',{id:eq(b.classId),teacher_id:eq(u.id)},{code:classCode(b.code)});}
+ else if(a==='classDetail'){const c=await teacherClass(u,b.classId);const m=await get('edu_members',{class_id:eq(c.id),order:'seat.asc'});const [users,aa,links]=await Promise.all([m.length?get('edu_users',{id:ids(m.map(x=>x.student_id)),select:'id,name,login'}):[],get('edu_assignments',{class_id:eq(c.id),order:'created_at.desc'}),m.length?get('edu_parent_links',{student_id:ids(m.filter(x=>x.approved).map(x=>x.student_id).length?m.filter(x=>x.approved).map(x=>x.student_id):['00000000-0000-0000-0000-000000000000']),select:'student_id,parent_id'}):[]]);const ss=aa.length?await get('edu_submissions',{assignment_id:ids(aa.map(x=>x.id))}):[];out={class:c,members:m.map(x=>({...x,user:users.find(y=>y.id===x.student_id),parentCount:links.filter(l=>l.student_id===x.student_id).length})),assignments:aa,submissions:ss};}
+ else if(a==='addStudent'){const c=await teacherClass(u,b.classId);const login=b.login?studentLogin(b.login):code('S').toLowerCase(),password=b.password?studentPin(b.password):pin();const id=await rpc('edu_add_student',{p_teacher:u.id,p_class:c.id,p_login:login,p_name:clean(b.name,60),p_hash:passwordHash(password),p_seat:clean(b.seat,20)});out={id,login,password};}
  else if(a==='approve'){await teacherClass(u,b.classId);out=await patch('edu_members',{class_id:eq(b.classId),student_id:eq(b.studentId)},{approved:true});}
  else if(a==='reject'){await teacherClass(u,b.classId);out=await del('edu_members',{class_id:eq(b.classId),student_id:eq(b.studentId),approved:'eq.false'});}
- else if(a==='reset'){await teacherStudent(u,b.classId,b.studentId);const password=pin();await patch('edu_users',{id:eq(b.studentId),role:'eq.student'},{password_hash:passwordHash(password)});await del('edu_sessions',{user_id:eq(b.studentId)});out={password};}
+ else if(a==='editStudent'){await teacherStudent(u,b.classId,b.studentId);out=await patch('edu_users',{id:eq(b.studentId),role:'eq.student'},{login:studentLogin(b.login)});out={ok:true};}
+ else if(a==='reset'){await teacherStudent(u,b.classId,b.studentId);const password=b.password?studentPin(b.password):pin();await patch('edu_users',{id:eq(b.studentId),role:'eq.student'},{password_hash:passwordHash(password),must_change:true});await del('edu_sessions',{user_id:eq(b.studentId)});out={password};}
  else if(a==='invite'){await teacherStudent(u,b.classId,b.studentId);const c=code('P');await add('edu_invites',{code:hash(c),student_id:b.studentId,expires:new Date(Date.now()+864e5).toISOString()});out={code:c};}
  else if(a==='publish'){if(!Array.isArray(b.classIds)||!b.classIds.length||b.classIds.length>30)fail('請選擇班級');const classes=[...new Set(b.classIds)];for(const id of classes)await teacherClass(u,id);if(!Array.isArray(b.questions)||!b.questions.length||b.questions.length>50)fail('題目須為 1–50 題');const questions=b.questions.map(q=>{if(!Array.isArray(q.options)||q.options.length<2||q.options.length>4||!Number.isInteger(q.correct)||q.correct<0||q.correct>=q.options.length)fail('題目選項設定錯誤');return {text:clean(q.text,500),options:q.options.map(x=>clean(x,300)),correct:q.correct,explanation:clean(q.explanation,1000)};});const due=new Date(b.due);if(!Number.isFinite(+due)||due<=new Date())fail('截止日期須在未來');out=await add('edu_assignments',classes.map(class_id=>({class_id,title:clean(b.title,100),due:due.toISOString(),questions})));}
  else fail('不支援此操作',403);
