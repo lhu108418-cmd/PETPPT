@@ -1,0 +1,7 @@
+毛孩知識王｜快速安裝（測試版）
+1. 解壓縮，把網站檔案及 api 資料夾上傳至原 GitHub 專案根目錄，先備份舊版。
+2. 新建 Supabase 專案，在 SQL Editor 執行 supabase.sql 全部內容。
+3. Vercel Settings → Environment Variables 新增 SUPABASE_URL（Project URL）、SUPABASE_SERVICE_ROLE_KEY（Legacy service_role key）、TEACHER_SETUP_CODE（自訂至少20字元的私密開通碼）。金鑰只放 Vercel。
+4. Vercel Framework Preset: Other；Root Directory: ./；其餘建置設定維持預設。Redeploy。
+5. 老師建立帳號及班級，新增學生，發布作業；學生使用老師提供的代碼及 PIN 登入；家長使用一次性綁定碼。
+目前僅供假資料測試，尚未完成雲端端對端及安全審查。完整限制及驗收請看 README.md。
